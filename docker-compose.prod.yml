@@ -1,0 +1,129 @@
+version: '3.8'
+
+services:
+  # 1. Message Broker (RabbitMQ with Management Plugin)
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    container_name: rabbitmq-testbed
+    environment:
+      RABBITMQ_DEFAULT_USER: admin
+      RABBITMQ_DEFAULT_PASS: admin123
+    networks:
+      - testbed-network
+    healthcheck:
+      test: rabbitmq-diagnostics -q ping
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  # 2. OpenTelemetry Collector
+  otel-collector:
+    image: otel/opentelemetry-collector:0.96.0
+    container_name: otel-collector
+    command: ["--config=/etc/otel-collector-config.yaml"]
+    volumes:
+      - ./config/otel-collector-config.yaml:/etc/otel-collector-config.yaml
+    networks:
+      - testbed-network
+
+  # 3. Prometheus
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus-testbed
+    volumes:
+      - ./config/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+    networks:
+      - testbed-network
+
+  # 4. Jaeger
+  jaeger:
+    image: jaegertracing/all-in-one:latest
+    container_name: jaeger-testbed
+    environment:
+      - COLLECTOR_OTLP_ENABLED=true
+    networks:
+      - testbed-network
+
+  # 5. Grafana
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana-testbed
+    volumes:
+      - ./config/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources
+      - ./config/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards
+      - grafana_data:/var/lib/grafana
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_AUTH_ANONYMOUS_ENABLED=true
+      - GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer
+    depends_on:
+      - prometheus
+    networks:
+      - testbed-network
+
+  # 6. Service A (Producer API)
+  service-a:
+    build:
+      context: ./apps/service-a
+      dockerfile: Dockerfile
+    container_name: service-a-testbed
+    ports:
+      - "8080:8080"
+    environment:
+      - RABBITMQ_URL=amqp://admin:admin123@rabbitmq:5672
+      - OTEL_EXPORTER_OTLP_ENDPOINT=grpc://otel-collector:4317
+      - OTEL_SERVICE_NAME=service-a
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      otel-collector:
+        condition: service_started
+    networks:
+      - testbed-network
+
+  # 7. Service B (Consumer with Chaos Injection)
+  service-b:
+    build:
+      context: ./apps/service-b
+      dockerfile: Dockerfile
+    container_name: service-b-testbed
+    environment:
+      - RABBITMQ_URL=amqp://admin:admin123@rabbitmq:5672
+      - OTEL_EXPORTER_OTLP_ENDPOINT=grpc://otel-collector:4317
+      - OTEL_SERVICE_NAME=service-b
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      otel-collector:
+        condition: service_started
+    networks:
+      - testbed-network
+
+  # 8. Caddy Reverse Proxy
+  caddy:
+    image: caddy:2-alpine
+    container_name: caddy-proxy
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - testbed-network
+    depends_on:
+      - grafana
+
+networks:
+  testbed-network:
+    driver: bridge
+
+volumes:
+  prometheus_data:
+  grafana_data:
+  caddy_data:
+  caddy_config:
