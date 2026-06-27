@@ -90,6 +90,7 @@ services:
       context: ./apps/service-b
       dockerfile: Dockerfile
     container_name: service-b-testbed
+    restart: always
     environment:
       - RABBITMQ_URL=amqp://admin:admin123@rabbitmq:5672
       - OTEL_EXPORTER_OTLP_ENDPOINT=grpc://otel-collector:4317
