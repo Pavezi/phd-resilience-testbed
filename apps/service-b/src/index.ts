@@ -1,5 +1,14 @@
 import amqp from 'amqplib';
 import { injectChaos } from './chaos';
+import { metrics } from '@opentelemetry/api';
+
+const meter = metrics.getMeter('service-b-meter');
+const msgProcessedCounter = meter.createCounter('rabbitmq_messages_processed_total', {
+    description: 'Total number of RMQ messages processed successfully',
+});
+const msgFailedCounter = meter.createCounter('rabbitmq_messages_failed_total', {
+    description: 'Total number of RMQ messages failed (Chaos/DLQ)',
+});
 
 const RMQ_URL = process.env.RABBITMQ_URL || 'amqp://admin:admin123@rabbitmq-testbed:5672';
 const QUEUE_NAME = 'tasks_queue';
@@ -27,9 +36,11 @@ async function startConsumer() {
                     await injectChaos();
                     
                     console.log(`Successfully processed message: ${content.timestamp}`);
+                    msgProcessedCounter.add(1);
                     channel.ack(msg); // Acknowledge success
                 } catch (error: any) {
                     console.error(`Error processing message: ${error.message}`);
+                    msgFailedCounter.add(1);
                     // Rejeita a mensagem. Como a fila tem DLQ configurada (pelo Service A),
                     // a mensagem rejeitada será roteada para a DLQ.
                     channel.nack(msg, false, false);
